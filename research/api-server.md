@@ -144,7 +144,7 @@ Broken out to [`api-residency.md`](api-residency.md).
     -llm-presets     models.ini   llama-server preset file: virtual models over the same weights
     -llm-mmproj      ""           the vision tower (…/mmproj-BF16.gguf); empty serves text and refuses images
     -llm-vision-tokens 4096       the most tokens one image becomes (32x32 px a token); capped at -llm-batch
-    -llm-vision-images 8          the most images one request may carry
+    -llm-vision-images 32         the most images one request may carry, the resent conversation's included
 
     -tts         false            load Kokoro-82M
     -tts-model   models/Kokoro-82M
@@ -329,6 +329,10 @@ image's `<|image_pad|>` with 3-D rotary positions. An image of *W x H* pixels
 is about *W·H/1024* tokens, counted in `prompt_tokens`, with at least 64.
 `-llm-vision-tokens` caps it (4096 is a 2048² picture), and an image always
 runs in one prefill pass, so the cap is also held under `-llm-batch`.
+A request may carry `-llm-vision-images` of them (32), counting every image
+in the conversation it resends. One whose text and images exceed `-llm-ctx`
+is refused from the images' sizes, before any is encoded. Encoded images are
+kept in a 1.25 GiB LRU cache in host memory, which holds 32 at the cap.
 Measured through this server: a 500² photo is 256 tokens and **53 ms** of
 tower, a 1920×1080 one 2 040 tokens and **0.77 s**. The tower runs before the
 request takes a slot, so it is never time a slot sits idle. JPEG decodes a

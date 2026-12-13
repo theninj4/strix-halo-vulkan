@@ -18,6 +18,33 @@ var goJPEG bool
 // ErrUnsupported is a format this package recognizes and does not decode.
 var ErrUnsupported = errors.New("pixels: unsupported image format")
 
+var errWebP = fmt.Errorf("%w: webp is not decoded here; send PNG, JPEG or GIF", ErrUnsupported)
+
+func isWebP(data []byte) bool {
+	return len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP"
+}
+
+// Size is the width and height Decode would return, read from the header
+// without decoding the pixels. A GIF is decoded: its header holds the
+// screen's size, and Decode returns the first frame, which can be smaller.
+func Size(data []byte) (w, h int, err error) {
+	if isWebP(data) {
+		return 0, 0, errWebP
+	}
+	c, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return 0, 0, fmt.Errorf("pixels: reading the image's size: %w", err)
+	}
+	if format == "gif" {
+		img, _, err := Decode(data)
+		if err != nil {
+			return 0, 0, err
+		}
+		return img.W, img.H, nil
+	}
+	return c.Width, c.Height, nil
+}
+
 // Decode reads an encoded image: PNG, JPEG or GIF (its first frame, which
 // is what PIL's `Image.open` shows the processor).
 //
@@ -31,8 +58,8 @@ var ErrUnsupported = errors.New("pixels: unsupported image format")
 // JPEG decodes to what Go's decoder produces, which is not always what
 // libjpeg-turbo (Pillow's) produces. LLM-VISION.md V3 has the measurement.
 func Decode(data []byte) (*RGB, string, error) {
-	if len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
-		return nil, "webp", fmt.Errorf("%w: webp is not decoded here; send PNG, JPEG or GIF", ErrUnsupported)
+	if isWebP(data) {
+		return nil, "webp", errWebP
 	}
 	img, format, err := image.Decode(bytes.NewReader(data))
 	if err != nil {

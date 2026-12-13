@@ -182,7 +182,8 @@ func main() {
 		"models/Qwen3.8-Flash-Next-GGUF/mmproj-BF16.gguf; empty serves text only and refuses images (LLM-VISION.md)")
 	llmVisionTokens := flag.Int("llm-vision-tokens", 4096, "the most tokens one image becomes (32x32 pixels a token, "+
 		"so 4096 is a 2048x2048 picture); capped at -llm-batch")
-	llmVisionImages := flag.Int("llm-vision-images", 8, "the most images one request may carry")
+	llmVisionImages := flag.Int("llm-vision-images", 32, "the most images one request may carry, "+
+		"counting every image in the conversation it resends")
 	llmDraft := flag.String("llm-draft", "", "the MTP draft head's GGUF, e.g. "+
 		"models/Qwen3.8-Flash-Next-GGUF/mtp-Qwen3.8-Flash-Next-Q4_K_M.gguf: a conversation decoding alone "+
 		"speculates (TODO.md P20f), at any temperature and with the sampler's own text; empty decodes a token a pass")

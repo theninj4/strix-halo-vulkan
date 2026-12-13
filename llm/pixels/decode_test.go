@@ -1,7 +1,13 @@
 package pixels
 
 import (
+	"bytes"
 	"errors"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -69,5 +75,37 @@ func TestDecode(t *testing.T) {
 	}
 	if _, _, err := Decode([]byte("RIFF\x00\x00\x00\x00WEBPVP8 ")); !errors.Is(err, ErrUnsupported) {
 		t.Errorf("WebP was not refused as unsupported: %v", err)
+	}
+}
+
+// TestSizeIsDecodes: Size agrees with Decode, including for a GIF whose first
+// frame is smaller than its screen.
+func TestSizeIsDecodes(t *testing.T) {
+	var pngFile, jpegFile, gifFile bytes.Buffer
+	if err := png.Encode(&pngFile, image.NewGray(image.Rect(0, 0, 37, 21))); err != nil {
+		t.Fatal(err)
+	}
+	if err := jpeg.Encode(&jpegFile, image.NewGray(image.Rect(0, 0, 37, 21)), nil); err != nil {
+		t.Fatal(err)
+	}
+	pal := color.Palette{color.Black, color.White}
+	if err := gif.EncodeAll(&gifFile, &gif.GIF{
+		Image:  []*image.Paletted{image.NewPaletted(image.Rect(5, 5, 25, 15), pal)},
+		Delay:  []int{0},
+		Config: image.Config{ColorModel: pal, Width: 300, Height: 200},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"png": pngFile.Bytes(), "jpeg": jpegFile.Bytes(), "gif": gifFile.Bytes()} {
+		img, _, err := Decode(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w, h, err := Size(data); err != nil || w != img.W || h != img.H {
+			t.Errorf("%s: Size is %dx%d (%v), Decode gives %dx%d", name, w, h, err, img.W, img.H)
+		}
+	}
+	if _, _, err := Size([]byte("RIFF....WEBPVP8 ")); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("webp: %v, want ErrUnsupported", err)
 	}
 }

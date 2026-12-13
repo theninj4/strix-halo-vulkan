@@ -44,7 +44,11 @@ const (
 	// HF allows 16 384, which is 33 s of tower and more rows than a
 	// -llm-batch of 4096 can take in one pass.
 	defaultVisionTokens = 4096
-	defaultVisionImages = 8
+	// defaultVisionImages bounds the tower time one request can ask for. It
+	// is no limit of the graph's: what a conversation may hold is -llm-ctx,
+	// checked before the tower runs. visionCacheBytes holds this many at the
+	// token cap.
+	defaultVisionImages = 32
 
 	// towerSlice is how long the tower holds the device before it lets a
 	// waiting unit run (LLM-VISION.md V12). An image at the 4096-token cap
@@ -87,9 +91,13 @@ type cachedImage struct {
 	used uint64
 }
 
-// visionCacheBytes is how much encoded image the cache keeps: ~12 photos at
-// 2048 tokens, or 25 at 1024.
-const visionCacheBytes = 256 << 20
+// visionCacheBytes is how much encoded image the cache keeps: 1.25 GiB of
+// host memory, which is defaultVisionImages at defaultVisionTokens (40 MiB
+// each), or 64 photos at 2048 tokens. It must hold a whole conversation's
+// images: they are looked up in order every turn, so under LRU a conversation
+// one image too big evicts each just before it is needed, and every turn
+// runs the tower on all of them.
+const visionCacheBytes = 1280 << 20
 
 func (v *llmVision) lookup(hash uint64) (llm.PromptImage, bool) {
 	v.mu.Lock()
@@ -170,6 +178,19 @@ func (v *llmVision) close() {
 type requestImage struct {
 	url  string
 	data []byte
+}
+
+// tokens is how many prompt cells encode will make of an image, from its
+// size alone.
+func (v *llmVision) tokens(data []byte) (int, error) {
+	w, h, err := pixels.Size(data)
+	if err != nil {
+		return 0, fmt.Errorf("%v: %w", err, api.ErrUnsupported)
+	}
+	if h, w, err = v.proc.SmartResize(h, w); err != nil {
+		return 0, fmt.Errorf("%v: %w", err, api.ErrUnsupported)
+	}
+	return (h / v.proc.Factor) * (w / v.proc.Factor), nil
 }
 
 // encode turns one image into the prompt's rows. It returns the tower time
