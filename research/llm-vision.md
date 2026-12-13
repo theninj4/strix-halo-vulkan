@@ -394,7 +394,10 @@ upload.
     bug caught by the gate: 256 tokens of prefix held as one pad looked too
     small to checkpoint).
   - **An encoded-image cache** (256 MB, LRU, by the bytes' hash). A follow-up
-    turn resends the picture and pays no tower.
+    turn resends the picture and pays no tower. *2026-12-13: now 1.25 GiB,
+    and `-llm-vision-images` defaults to 32. 256 MB held 6 images at the cap,
+    so 8 of them would have missed on every turn. The context check now also
+    runs before the tower, on the images' sizes.*
   - The request log line gains "(N images, T of tower)". `queued` now counts
     only the wait for a slot.
   - **Gates:** `TestPromptKeys`; `TestVisionCacheEvictsOldest`; and

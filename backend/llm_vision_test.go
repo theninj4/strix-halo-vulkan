@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"image"
 	_ "image/jpeg"
 	"image/png"
@@ -14,6 +15,7 @@ import (
 
 	"strix-halo-vulkan/api"
 	"strix-halo-vulkan/llm"
+	"strix-halo-vulkan/llm/pixels"
 	"strix-halo-vulkan/vk"
 )
 
@@ -164,6 +166,51 @@ func TestVisionCacheEvictsOldest(t *testing.T) {
 	v.store(llm.PromptImage{Hash: 9, Embd: make([]float32, 1000)}) // larger than the whole budget
 	if _, ok := v.lookup(9); ok {
 		t.Error("an image over the whole budget was cached")
+	}
+}
+
+// TestVisionCacheHoldsAFullRequest: the default cache holds the default
+// number of images at the default cap, or a full conversation would run the
+// tower on every one of them every turn.
+func TestVisionCacheHoldsAFullRequest(t *testing.T) {
+	const embd = 2560 // the tower's OutHiddenSize, the LLM's n_embd
+	if need := defaultVisionImages * defaultVisionTokens * embd * 4; need > visionCacheBytes {
+		t.Fatalf("%d images at %d tokens are %d bytes, and the cache holds %d",
+			defaultVisionImages, defaultVisionTokens, need, visionCacheBytes)
+	}
+}
+
+// TestVisionTokens: the size check made before the tower counts the cells
+// the processor's own resize gives, at the floor, in between and at the cap.
+func TestVisionTokens(t *testing.T) {
+	v := &llmVision{proc: pixels.Default}
+	v.proc.MaxPixels = defaultVisionTokens * 32 * 32
+	for _, c := range []struct{ w, h, want int }{
+		{32, 32, 64}, {1920, 1080, 2040}, {2048, 2048, 4096}, {3000, 3000, 4096},
+	} {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, c.w, c.h))); err != nil {
+			t.Fatal(err)
+		}
+		got, err := v.tokens(buf.Bytes())
+		if err != nil || got != c.want {
+			t.Errorf("%dx%d is %d tokens (%v), want %d", c.w, c.h, got, err, c.want)
+		}
+		rgb, _, err := pixels.Decode(buf.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, h, w, err := v.proc.Planes(rgb)
+		if err != nil || h/32*(w/32) != got {
+			t.Errorf("%dx%d is counted as %d tokens and resized to %dx%d (%v)", c.w, c.h, got, w, h, err)
+		}
+	}
+	if _, err := v.tokens([]byte("not an image")); !errors.Is(err, api.ErrUnsupported) {
+		t.Errorf("a file that is no image gives %v, want ErrUnsupported", err)
+	}
+	l := &LLM{opt: LLMOptions{Context: 100}}
+	if l.fits(99) != nil || !errors.Is(l.fits(100), api.ErrUnsupported) {
+		t.Error("a 100-cell cache should take 99 tokens and refuse 100")
 	}
 }
 

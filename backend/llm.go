@@ -113,7 +113,9 @@ type LLMOptions struct {
 	// the tower's staged budget. Zero is 4096; it is capped at Batch,
 	// because an image runs in one pass.
 	VisionTokens int
-	// VisionImages is the most images one request may carry. Zero is 8.
+	// VisionImages is the most images one request may carry, which for a client that
+	// resends its conversation is the most a thread may hold. Zero is 32.
+	// Past 32 at the token cap, visionCacheBytes has to grow with it.
 	VisionImages int
 	// Draft is the MTP draft head's GGUF (TODO.md P20f). Set, a conversation
 	// that is the only one decoding in its class speculates: SpecDepth tokens
@@ -371,6 +373,19 @@ func (l *LLM) closeGraph() {
 	l.g, l.vision, l.dhead = nil, nil, nil
 }
 
+// fits refuses a conversation of n tokens that the cache cannot hold. The
+// cache is the residency this process was started with, so a conversation
+// past it is refused with the number rather than truncated at one end or the
+// other -- both of which change the answer without saying so.
+func (l *LLM) fits(n int) error {
+	if n >= l.opt.Context {
+		return fmt.Errorf(
+			"the conversation is %d tokens and this server staged a %d-cell cache; start it with a larger -llm-ctx: %w",
+			n, l.opt.Context, api.ErrUnsupported)
+	}
+	return nil
+}
+
 // Complete renders the conversation, prefills it and decodes until something
 // stops it.
 //
@@ -397,6 +412,13 @@ func (l *LLM) Complete(ctx context.Context, req *api.CompletionRequest,
 	prompt, err := llm.RenderChat(msgs, opt)
 	if err != nil {
 		return nil, fmt.Errorf("%v: %w", err, api.ErrUnsupported)
+	}
+	short, err := l.tok.Encode(prompt)
+	if err != nil {
+		return nil, fmt.Errorf("%v: %w", err, api.ErrUnsupported)
+	}
+	if len(short) == 0 {
+		return nil, fmt.Errorf("the conversation tokenizes to nothing: %w", api.ErrUnsupported)
 	}
 	// The images before a slot is taken: each is a tower pass on the
 	// device, and holding a slot through them would keep a conversation
@@ -427,6 +449,20 @@ func (l *LLM) Complete(ctx context.Context, req *api.CompletionRequest,
 				return nil, fmt.Errorf("image %d: %v: %w", i, err, api.ErrUnsupported)
 			}
 		}
+		// And sized before it is taken: a conversation the cache cannot hold
+		// is refused from its images' headers, not after the tower has
+		// encoded every one of them. Each image widens one pad of short.
+		cells := len(short) - len(images)
+		for i, im := range images {
+			n, err := l.vision.tokens(im.data)
+			if err != nil {
+				return nil, fmt.Errorf("image %d: %w", i, err)
+			}
+			cells += n
+		}
+		if err := l.fits(cells); err != nil {
+			return nil, err
+		}
 		done := sched.towerBegin(class)
 		for _, im := range images {
 			p, took, err := l.vision.encode(ctx, l.opt.Device, im)
@@ -438,27 +474,14 @@ func (l *LLM) Complete(ctx context.Context, req *api.CompletionRequest,
 		}
 		done()
 	}
-	short, err := l.tok.Encode(prompt)
-	if err != nil {
-		return nil, fmt.Errorf("%v: %w", err, api.ErrUnsupported)
-	}
-	if len(short) == 0 {
-		return nil, fmt.Errorf("the conversation tokenizes to nothing: %w", api.ErrUnsupported)
-	}
 	in, err := llm.ExpandImages(short, imagePad, prompted)
 	if err != nil {
 		return nil, fmt.Errorf("%v: %w", err, api.ErrUnsupported)
 	}
 	ids := in.IDs
 	keys := promptKeys(in)
-	// The cache is the residency this process was started with, so a
-	// conversation past it is refused with the number rather than truncated
-	// at one end or the other -- both of which change the answer without
-	// saying so.
-	if len(ids) >= l.opt.Context {
-		return nil, fmt.Errorf(
-			"the conversation is %d tokens and this server staged a %d-cell cache; start it with a larger -llm-ctx: %w",
-			len(ids), l.opt.Context, api.ErrUnsupported)
+	if err := l.fits(len(ids)); err != nil {
+		return nil, err
 	}
 	budget := req.Budget()
 	if budget <= 0 {
