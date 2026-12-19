@@ -169,6 +169,30 @@ func TestVisionCacheEvictsOldest(t *testing.T) {
 	}
 }
 
+// TestVisionCacheStoresTwice: two requests that encode the same image at once
+// both store it, and its rows are counted once. Counted twice, the budget
+// fills with bytes no eviction can free, until store runs out of images to
+// evict.
+func TestVisionCacheStoresTwice(t *testing.T) {
+	v := &llmVision{maxCache: 3 * 400}
+	img := func(h uint64) llm.PromptImage { return llm.PromptImage{Hash: h, Embd: make([]float32, 100)} }
+	v.store(img(1))
+	v.store(img(2))
+	for range 4 {
+		v.store(img(1))
+	}
+	if v.cached != 2*400 {
+		t.Fatalf("%d bytes held for two images, want %d", v.cached, 2*400)
+	}
+	v.store(img(3))
+	v.store(img(4)) // evicts 2: storing 1 again was a use
+	for h, want := range map[uint64]bool{1: true, 2: false, 3: true, 4: true} {
+		if _, ok := v.lookup(h); ok != want {
+			t.Errorf("image %d cached %v, want %v", h, ok, want)
+		}
+	}
+}
+
 // TestVisionCacheHoldsAFullRequest: the default cache holds the default
 // number of images at the default cap, or a full conversation would run the
 // tower on every one of them every turn.

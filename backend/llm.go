@@ -463,16 +463,22 @@ func (l *LLM) Complete(ctx context.Context, req *api.CompletionRequest,
 		if err := l.fits(cells); err != nil {
 			return nil, err
 		}
-		done := sched.towerBegin(class)
-		for _, im := range images {
-			p, took, err := l.vision.encode(ctx, l.opt.Device, im)
-			if err != nil {
-				done()
-				return nil, err
+		// Deferred, because net/http recovers a handler's panic: a tower left
+		// counted would keep background work off the device for good.
+		err = func() error {
+			defer sched.towerBegin(class)()
+			for _, im := range images {
+				p, took, err := l.vision.encode(ctx, l.opt.Device, im)
+				if err != nil {
+					return err
+				}
+				prompted, tower = append(prompted, p), tower+took
 			}
-			prompted, tower = append(prompted, p), tower+took
+			return nil
+		}()
+		if err != nil {
+			return nil, err
 		}
-		done()
 	}
 	in, err := llm.ExpandImages(short, imagePad, prompted)
 	if err != nil {

@@ -121,7 +121,14 @@ func (v *llmVision) store(img llm.PromptImage) {
 	if v.cache == nil {
 		v.cache = map[uint64]*cachedImage{}
 	}
-	for v.cached+size > v.maxCache {
+	// Two requests that miss on the same image both encode it. The second
+	// store must not count its rows again: nothing would ever take them off.
+	if c, ok := v.cache[img.Hash]; ok {
+		v.tick++
+		c.used = v.tick
+		return
+	}
+	for len(v.cache) > 0 && v.cached+size > v.maxCache {
 		var oldest uint64
 		first := true
 		for h, c := range v.cache {
